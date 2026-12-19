@@ -2,6 +2,7 @@
 
 import React, { forwardRef, useMemo, useState, useEffect } from 'react';
 import { useTheme } from 'next-themes';
+import { APP_DISPLAY_HOST } from '@/lib/constants';
 
 export interface ExportReceiptItem {
   label?: string;
@@ -151,7 +152,7 @@ export const ExportReceiptCard = forwardRef<HTMLDivElement, ExportReceiptCardPro
     const footerBorderColor = isDark ? 'rgba(207, 240, 96, 0.35)' : 'rgba(28, 95, 39, 0.35)';
 
     // Asymmetrical Line-Wrap Calibration for Sheet Title:
-    // Line 1 wraps before 's' in solvhub (124px right spacer).
+    // Line 1 wraps before 'S' in SolveHub (124px right spacer).
     // Line 2+ may extend further right, wrapping before '|' + logo mark (36px right spacer).
     const effectiveTitle = sheetTitle || 'Untitled Calculation';
     const titleLen = effectiveTitle.length;
@@ -195,7 +196,7 @@ export const ExportReceiptCard = forwardRef<HTMLDivElement, ExportReceiptCardPro
             </span>
             <div className="flex items-center gap-2 font-mono">
               <span className="text-xl font-bold tracking-tight font-sans" style={{ color: cardFg }}>
-                solvhub
+                SolveHub
               </span>
               <div
                 className="w-[1px] h-4"
@@ -219,7 +220,7 @@ export const ExportReceiptCard = forwardRef<HTMLDivElement, ExportReceiptCardPro
             className="text-2xl sm:text-[28px] font-extrabold tracking-tight leading-tight mb-8 break-words"
             style={{ color: cardFg }}
           >
-            {/* Spacer 1: Line 1 stops before 's' in solvhub (~124px right exclusion) */}
+            {/* Spacer 1: Line 1 stops before 'S' in SolveHub (~124px right exclusion) */}
             <span
               aria-hidden="true"
               className="float-right h-[1.25em] w-[124px] pointer-events-none"
@@ -294,7 +295,7 @@ export const ExportReceiptCard = forwardRef<HTMLDivElement, ExportReceiptCardPro
               className="font-mono text-[11px] tracking-wide whitespace-nowrap"
               style={{ color: footerTextColor }}
             >
-              calculated on solvehub.app
+              calculated on {APP_DISPLAY_HOST}
             </span>
             <div
               className="flex-1 h-[1px]"

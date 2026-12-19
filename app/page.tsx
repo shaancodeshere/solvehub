@@ -16,13 +16,20 @@ import { useSidebar } from '@/components/layout/AppShell';
 import { matchesCalculator } from '@/lib/searchEngine';
 import { CanvasModeIcon, LibraryModeIcon, SidebarToggleIcon } from '@/components/layout/AppSidebar';
 import { ShareLinkIcon, HistoryHourglassIcon, ClearTrashIcon } from '@/components/icons/ToolbarIcons';
-import LZString from 'lz-string';
-import { encodeCanvasState, decodeCanvasState } from '@/lib/urlSnapshot';
+import { encodeCanvasState, validateSharedCanvasPayload } from '@/lib/urlSnapshot';
+import { sanitizeCsvCell } from '@/lib/safeMath';
 import { toPng } from 'html-to-image';
 import { ExportReceiptCard } from '@/components/export/ExportReceiptCard';
 import { isTextReasoningOrError } from '@/lib/evaluator';
 import { useTheme } from 'next-themes';
-import { FEEDBACK_URL } from '@/lib/constants';
+import {
+  ENABLE_PUBLIC_AI_SOLVER,
+  FEEDBACK_URL,
+  MAX_AI_QUERY_LENGTH,
+  MAX_SHARED_TEXT_LENGTH,
+  SOLVEHUB_LOCAL_STORAGE_KEYS,
+  SOLVEHUB_SESSION_STORAGE_KEYS,
+} from '@/lib/constants';
 
 export interface CanvasTab {
   id: string;
@@ -51,9 +58,6 @@ interface AiSolverResult {
   matchedCalculatorCategory?: string | null;
   error?: string;
 }
-
-// In-Memory Client Cache (0ms instant response for previously queried questions)
-const clientSolveCache = new Map<string, AiSolverResult>();
 
 const DEFAULT_CANVAS_TEXT = ``;
 
@@ -224,10 +228,24 @@ export default function HomePage() {
     };
   }, []);
 
-  // AI Hybrid Solver Tier 2 State
+  // AI Hybrid Solver State (explicit user-initiated consent only; disabled by default in public pilot)
   const [aiResult, setAiResult] = useState<AiSolverResult | null>(null);
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [isAiConsentOpen, setIsAiConsentOpen] = useState(false);
+  const [aiDraftQuery, setAiDraftQuery] = useState('');
+  const aiAbortRef = useRef<AbortController | null>(null);
+
+  // Shared URL Import Confirmation State (never auto-imports or overwrites local sheets)
+  const [pendingSharedImport, setPendingSharedImport] = useState<{
+    content: string;
+    lineCount: number;
+  } | null>(null);
+  const [sharedImportError, setSharedImportError] = useState<string | null>(null);
+
+  // Explicit confirmations for History clear and full local data reset
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
 
   // Active Tab and Canvas Code derivation
   const activeTab = useMemo(() => {
@@ -253,113 +271,134 @@ export default function HomePage() {
   };
   const setCanvasCode = setActiveSheetText;
 
-  // 1. Hydrate from URL Hash Snapshot (#c=...) or LocalStorage on mount
+  // 1. Hydrate from LocalStorage on mount; validate any #c=... shared URL for explicit import confirmation
   useEffect(() => {
-    let hashDecompressed: string | null = null;
-    if (typeof window !== 'undefined') {
-      const hash = window.location.hash;
-      if (hash.startsWith('#c=')) {
-        const payload = hash.slice(3);
-        const decompressed = LZString.decompressFromEncodedURIComponent(payload);
-        if (decompressed) {
-          hashDecompressed = decompressed;
-        }
-      }
-    }
-
     try {
       const savedTabsData = localStorage.getItem('solvehub_canvas_tabs_v1');
-      if (hashDecompressed) {
-        // Hydrate active canvas with decoded snapshot
-        if (savedTabsData) {
-          const parsed = JSON.parse(savedTabsData);
-          if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-            const activeId = parsed.activeTabId || parsed.tabs[0].id;
-            const updatedTabs = parsed.tabs.map((t: CanvasTab) =>
-              t.id === activeId ? { ...t, content: hashDecompressed! } : t
-            );
-            setTabs(updatedTabs);
-            setActiveTabId(activeId);
-          } else {
-            setTabs([
-              {
-                id: 'tab-1',
-                title: 'Shared Sheet',
-                content: hashDecompressed,
-                createdAt: Date.now(),
-              },
-            ]);
-            setActiveTabId('tab-1');
+      if (savedTabsData) {
+        const parsed = JSON.parse(savedTabsData);
+        if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
+          const validTabs = parsed.tabs.filter(
+            (t: unknown): t is CanvasTab =>
+              Boolean(t) &&
+              typeof t === 'object' &&
+              typeof (t as CanvasTab).id === 'string' &&
+              typeof (t as CanvasTab).title === 'string' &&
+              typeof (t as CanvasTab).content === 'string'
+          );
+          if (validTabs.length > 0) {
+            setTabs(validTabs);
+            if (
+              parsed.activeTabId &&
+              validTabs.some((t: CanvasTab) => t.id === parsed.activeTabId)
+            ) {
+              setActiveTabId(parsed.activeTabId);
+            } else {
+              setActiveTabId(validTabs[0].id);
+            }
           }
-        } else {
+        }
+      } else {
+        const savedActive = localStorage.getItem('solvehub_active_canvas');
+        if (savedActive !== null) {
           setTabs([
             {
               id: 'tab-1',
-              title: 'Shared Sheet',
-              content: hashDecompressed,
+              title: 'Untitled Sheet',
+              content: savedActive,
               createdAt: Date.now(),
             },
           ]);
-          setActiveTabId('tab-1');
-        }
-        setActiveSheetText(hashDecompressed);
-      } else {
-        if (savedTabsData) {
-          const parsed = JSON.parse(savedTabsData);
-          if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-            setTabs(parsed.tabs);
-            if (parsed.activeTabId && parsed.tabs.some((t: CanvasTab) => t.id === parsed.activeTabId)) {
-              setActiveTabId(parsed.activeTabId);
-            } else {
-              setActiveTabId(parsed.tabs[0].id);
-            }
-          }
-        } else {
-          const savedActive = localStorage.getItem('solvehub_active_canvas');
-          if (savedActive !== null) {
-            setTabs([
-              {
-                id: 'tab-1',
-                title: 'Untitled Sheet',
-                content: savedActive,
-                createdAt: Date.now(),
-              },
-            ]);
-          }
         }
       }
 
       const savedHistory = localStorage.getItem('solvehub_canvas_history');
       if (savedHistory) {
-        setHistoryList(JSON.parse(savedHistory));
+        const parsedHist = JSON.parse(savedHistory);
+        if (Array.isArray(parsedHist)) {
+          setHistoryList(
+            parsedHist.filter(
+              (h: unknown): h is HistoryItem =>
+                Boolean(h) &&
+                typeof h === 'object' &&
+                typeof (h as HistoryItem).id === 'string' &&
+                typeof (h as HistoryItem).content === 'string'
+            ).slice(0, 20)
+          );
+        }
       }
       const savedOutput = localStorage.getItem('solvehub_active_calculator_output');
       if (savedOutput) {
         setCalculatorOutput(JSON.parse(savedOutput));
       }
     } catch {
-      // Ignore storage errors in restricted environments
+      // Ignore corrupted or restricted storage gracefully
     }
+
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#c=')) {
+      const validated = validateSharedCanvasPayload(window.location.hash);
+      if (validated.ok && validated.content) {
+        setPendingSharedImport({
+          content: validated.content,
+          lineCount: validated.lineCount,
+        });
+        setSharedImportError(null);
+      } else {
+        setSharedImportError(validated.error || 'Shared link is invalid.');
+      }
+    }
+
     setIsHydrated(true);
   }, []);
 
-  // Listen for in-app hash updates (#c=...)
+  // Listen for in-app hash updates (#c=...) — validate and prompt, never overwrite silently
   useEffect(() => {
     const handleHashChange = () => {
-      if (typeof window !== 'undefined') {
-        const hash = window.location.hash;
-        if (hash.startsWith('#c=')) {
-          const payload = hash.slice(3);
-          const decompressed = LZString.decompressFromEncodedURIComponent(payload);
-          if (decompressed) {
-            setActiveSheetText(decompressed);
-          }
+      if (typeof window !== 'undefined' && window.location.hash.startsWith('#c=')) {
+        const validated = validateSharedCanvasPayload(window.location.hash);
+        if (validated.ok && validated.content) {
+          setPendingSharedImport({
+            content: validated.content,
+            lineCount: validated.lineCount,
+          });
+          setSharedImportError(null);
+        } else {
+          setSharedImportError(validated.error || 'Shared link is invalid.');
         }
       }
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
+
+  const handleConfirmImportShared = () => {
+    if (!pendingSharedImport) return;
+    const newId = `tab-${Date.now()}`;
+    const newTab: CanvasTab = {
+      id: newId,
+      title: 'Shared Sheet',
+      content: pendingSharedImport.content,
+      createdAt: Date.now(),
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newId);
+    setAiResult(null);
+    setAiError(null);
+    setCalculatorOutput(null);
+    setPendingSharedImport(null);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    showToast('Shared sheet imported as new tab');
+  };
+
+  const handleDismissSharedImport = () => {
+    setPendingSharedImport(null);
+    setSharedImportError(null);
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#c=')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  };
 
   // 2. Persist tabs array and activeTabId in localStorage ('solvehub_canvas_tabs_v1')
   useEffect(() => {
@@ -581,79 +620,100 @@ export default function HomePage() {
     return hasQuestionMark || hasTriggerKeyword || isWordyWithoutLedger;
   }, [canvasCode, hasReceiptItems]);
 
-  // Hybrid AI Solver Orchestration (debounced 200ms with AbortController & 0ms client-side instant cache)
+  // Automatic external AI calls have been removed.
+  // Clear transient AI output when the user switches tabs or edits the sheet.
   useEffect(() => {
-    if (!isNaturalLanguageQuestion) {
-      setIsAiLoading(false);
-      setAiResult(null);
-      setAiError(null);
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+    }
+    setIsAiLoading(false);
+    setAiResult(null);
+    setAiError(null);
+  }, [activeTabId, canvasCode]);
+
+  useEffect(() => {
+    return () => {
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+      }
+    };
+  }, []);
+
+  const handleOpenAiConsent = () => {
+    if (!ENABLE_PUBLIC_AI_SOLVER) return;
+    setAiDraftQuery(canvasCode.trim().slice(0, MAX_AI_QUERY_LENGTH));
+    setAiError(null);
+    setIsAiConsentOpen(true);
+  };
+
+  const handleCancelAiRequest = () => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+    }
+    setIsAiLoading(false);
+    setIsAiConsentOpen(false);
+  };
+
+  const handleSubmitAiWithConsent = async () => {
+    if (!ENABLE_PUBLIC_AI_SOLVER) return;
+    const query = aiDraftQuery.trim();
+    if (!query) {
+      setAiError('Enter a text snippet before sending.');
+      return;
+    }
+    if (query.length > MAX_AI_QUERY_LENGTH) {
+      setAiError(`Snippet must be ${MAX_AI_QUERY_LENGTH} characters or fewer.`);
       return;
     }
 
-    const query = canvasCode.trim();
-    if (!query) return;
-
-    const normalizedKey = query.toLowerCase();
-    const cachedResult = clientSolveCache.get(normalizedKey);
-    if (cachedResult) {
-      setAiResult(cachedResult);
-      setAiError(null);
-      setIsAiLoading(false);
-      return;
-    }
-
+    setIsAiConsentOpen(false);
     setIsAiLoading(true);
     setAiError(null);
 
     const controller = new AbortController();
+    aiAbortRef.current = controller;
 
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch('/api/solve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query }),
-          signal: controller.signal,
-        });
+    try {
+      const res = await fetch('/api/solve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, consent: true }),
+        signal: controller.signal,
+      });
 
-        if (!res.ok) {
-          const errPayload = await res.json().catch(() => ({}));
-          setAiResult({
-            isSolvable: false,
-            title: errPayload.title || "Solver Notice",
-            answer: errPayload.answer || "Could not evaluate",
-            steps: errPayload.steps || errPayload.error || "The service is temporarily unavailable. Please retry in a moment.",
-            error: errPayload.error || "SERVICE_NOTICE",
-          });
-          setIsAiLoading(false);
-          return;
-        }
+      const payload: AiSolverResult = await res.json().catch(() => ({
+        isSolvable: false,
+        title: 'Solver Notice',
+        answer: 'Could not evaluate',
+        steps: 'The external solver returned an unreadable response.',
+        error: 'INVALID_RESPONSE',
+      }));
 
-        const data: AiSolverResult = await res.json();
-        setAiResult(data);
-        if (data && !data.error) {
-          clientSolveCache.set(normalizedKey, data);
-        }
-        setIsAiLoading(false);
-      } catch (err: any) {
-        if (err.name === 'AbortError') return; // Clean abort, do not log error or change state
-        console.warn("Solve request notice:", err);
-        setAiResult({
-          isSolvable: false,
-          title: "Solver Notice",
-          answer: "Could not evaluate",
-          steps: "The service is temporarily unavailable. Please retry in a moment.",
-          error: "SERVICE_NOTICE",
-        });
-        setIsAiLoading(false);
+      if (!res.ok) {
+        setAiError(payload.steps || 'External AI request could not be completed.');
+        setAiResult(payload);
+      } else {
+        setAiResult(payload);
       }
-    }, 200);
-
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [canvasCode, isNaturalLanguageQuestion]);
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      setAiError('Network error while contacting external AI solver.');
+      setAiResult({
+        isSolvable: false,
+        title: 'Solver Notice',
+        answer: 'Could not evaluate',
+        steps: 'External AI solving is unavailable. Standard calculations continue to work locally.',
+        error: 'NETWORK_ERROR',
+      });
+    } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
+      setIsAiLoading(false);
+    }
+  };
 
   // Converted amount calculation for hero result card
   const convertedHeroAmount = useMemo(() => {
@@ -830,8 +890,12 @@ export default function HomePage() {
   // One-click Shareable URL Snapshot Handler (#c=...)
   const handleShareClick = async () => {
     if (!activeSheetText || !activeSheetText.trim()) return;
+    if (activeSheetText.length > MAX_SHARED_TEXT_LENGTH) {
+      showToast('Sheet too large to share as URL (max 20k chars)');
+      return;
+    }
 
-    const compressed = LZString.compressToEncodedURIComponent(activeSheetText);
+    const compressed = encodeCanvasState(activeSheetText);
     const shareUrl = `${window.location.origin}${window.location.pathname}#c=${compressed}`;
 
     try {
@@ -851,17 +915,47 @@ export default function HomePage() {
       document.body.removeChild(textArea);
     }
 
-    // Keep hash in address bar without causing router reload
-    if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', `#c=${compressed}`);
-    }
-
+    // Do NOT silently overwrite the address bar with the shared sheet unless the user shares it
     setIsSharedCopied(true);
-    showToast('URL copied');
+    showToast('Share link copied (anyone with link can read it)');
     if (shareTimeoutRef.current) clearTimeout(shareTimeoutRef.current);
     shareTimeoutRef.current = setTimeout(() => {
       setIsSharedCopied(false);
-    }, 2000);
+    }, 3000);
+  };
+
+  const handleClearAllHistory = () => {
+    setHistoryList([]);
+    try {
+      localStorage.removeItem('solvehub_canvas_history');
+    } catch {
+      // Ignore
+    }
+    setConfirmClearHistory(false);
+    showToast('Saved calculation history cleared');
+  };
+
+  const handleResetAllLocalData = () => {
+    try {
+      for (const key of SOLVEHUB_LOCAL_STORAGE_KEYS) {
+        localStorage.removeItem(key);
+      }
+      for (const key of SOLVEHUB_SESSION_STORAGE_KEYS) {
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore
+    }
+    setTabs(DEFAULT_STARTER_TABS);
+    setActiveTabId('tab-1');
+    setHistoryList([]);
+    setCalculatorOutput(null);
+    setAiResult(null);
+    setAiError(null);
+    setConfirmResetAll(false);
+    setConfirmClearHistory(false);
+    setIsHistoryOpen(false);
+    showToast('SolveHub local browser data cleared');
   };
 
   const restoreHistory = (item: HistoryItem) => {
@@ -1115,13 +1209,7 @@ export default function HomePage() {
     const filename = `solvehub-receipt-${titleSlug}-${dateSlug}.${format}`;
 
     if (format === 'csv') {
-      const csvEscape = (val: string | number): string => {
-        const str = String(val ?? '');
-        if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-          return `"${str.replace(/"/g, '""')}"`;
-        }
-        return `"${str}"`;
-      };
+      const csvEscape = (val: string | number): string => sanitizeCsvCell(val);
 
       const rows: string[] = ['Item,Type,Value,Notes'];
 
@@ -1753,7 +1841,7 @@ export default function HomePage() {
                 <kbd className="px-2 py-0.5 text-xs font-semibold bg-emerald-900/60 border border-emerald-500/50 rounded text-emerald-300 group-hover:text-emerald-100">
                   ↵
                 </kbd>
-                <span>Save</span>
+                <span>Save &amp; Clear</span>
               </button>
             </div>
           </div>
@@ -1997,15 +2085,17 @@ export default function HomePage() {
                 <span className="hidden md:inline">Clear</span>
               </button>
 
-              <a
-                href={FEEDBACK_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-mono opacity-70 hover:opacity-100 transition-opacity underline underline-offset-2 hidden sm:inline-flex items-center ml-1 px-1.5 text-[var(--muted)] hover:text-[var(--foreground)]"
-                title="Send Feedback"
-              >
-                Feedback
-              </a>
+              {FEEDBACK_URL && (
+                <a
+                  href={FEEDBACK_URL}
+                  target={FEEDBACK_URL.startsWith('https://') ? '_blank' : undefined}
+                  rel={FEEDBACK_URL.startsWith('https://') ? 'noopener noreferrer' : undefined}
+                  className="text-xs font-mono opacity-80 hover:opacity-100 transition-opacity underline underline-offset-2 hidden sm:inline-flex items-center ml-1 px-1.5 text-[var(--muted)] hover:text-[var(--foreground)]"
+                  title="Send Feedback"
+                >
+                  Feedback
+                </a>
+              )}
             </div>
           </div>
 
@@ -2119,6 +2209,9 @@ export default function HomePage() {
             }}
           >
             <textarea
+              id="canvas-input"
+              aria-label="Computational Canvas input"
+              aria-describedby="canvas-data-notice"
               value={canvasCode}
               onChange={(e) => {
                 const nextVal = e.target.value;
@@ -2127,19 +2220,26 @@ export default function HomePage() {
                   clearCalculatorOutputState();
                 }
               }}
-              placeholder="Start Calculating"
-              className="w-full flex-1 bg-transparent border-none text-xs font-mono leading-[24px] text-[var(--foreground)] focus:outline-none placeholder-[var(--muted)] resize-none selection:bg-[rgba(28,95,39,0.2)] dark:selection:bg-[rgba(207,240,96,0.2)] p-4"
+              placeholder="Start Calculating (e.g. Rent 12000)"
+              className="w-full flex-1 bg-transparent border-none text-[13px] font-mono leading-[24px] text-[var(--foreground)] focus:outline-none placeholder-[var(--muted)] resize-none selection:bg-[rgba(28,95,39,0.2)] dark:selection:bg-[rgba(207,240,96,0.2)] p-4"
               style={{
                 lineHeight: '24px',
-                fontSize: '12px',
               }}
               spellCheck={false}
             />
           </div>
 
-          <div className="h-4 flex items-center justify-between text-[11px] font-mono text-[var(--muted)] shrink-0 mt-2.5">
-            <span className="leading-none">Section B • Zero-Friction Input</span>
-            <span className="leading-none">Lines: {canvasCode.split('\n').length}</span>
+          <div
+            id="canvas-data-notice"
+            className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--muted)] shrink-0 mt-2.5"
+          >
+            <span className="leading-tight">
+              Runs locally · Saved in this browser until cleared · Fictional values only ·{' '}
+              <Link href="/privacy" className="underline underline-offset-2 hover:text-[var(--foreground)]">
+                Privacy
+              </Link>
+            </span>
+            <span className="leading-tight">Default: USD · Lines: {canvasCode.split('\n').length}</span>
           </div>
         </section>
 
@@ -2225,7 +2325,10 @@ export default function HomePage() {
                     </button>
 
                     {showCurrencyMenu && (
-                      <div className="absolute right-0 top-full mt-1.5 w-36 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-2xl py-1 z-40 font-mono text-xs">
+                      <div className="absolute right-0 top-full mt-1.5 w-48 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-2xl py-1 z-40 font-mono text-xs">
+                        <div className="px-3 py-1.5 border-b border-[var(--border)] text-[10px] text-[var(--muted)] leading-snug">
+                          Default: USD · Static rates (not live FX)
+                        </div>
                         {Object.entries(BENCHMARK_RATES).map(([code, info]) => (
                           <button
                             key={code}
@@ -2263,7 +2366,7 @@ export default function HomePage() {
                 {/* Converted Currency Sub-Value */}
                 {convertedHeroAmount && getCurrencyCodeFromSymbol(calculatorOutput.primaryOutput.prefix || '$') !== displayCurrency && (
                   <div className="text-[11px] sm:text-xs font-mono text-[var(--muted)] font-medium tracking-tight">
-                    {convertedHeroAmount}
+                    {convertedHeroAmount} <span className="text-[10px]">(static estimate)</span>
                   </div>
                 )}
               </div>
@@ -2291,7 +2394,10 @@ export default function HomePage() {
                     </button>
 
                     {showCurrencyMenu && (
-                      <div className="absolute right-0 top-full mt-1.5 w-36 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-2xl py-1 z-40 font-mono text-xs">
+                      <div className="absolute right-0 top-full mt-1.5 w-48 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-2xl py-1 z-40 font-mono text-xs">
+                        <div className="px-3 py-1.5 border-b border-[var(--border)] text-[10px] text-[var(--muted)] leading-snug">
+                          Default: USD · Static rates (not live FX)
+                        </div>
                         {Object.entries(BENCHMARK_RATES).map(([code, info]) => (
                           <button
                             key={code}
@@ -2327,7 +2433,7 @@ export default function HomePage() {
                 {/* Converted Currency Sub-Value */}
                 {convertedHeroAmount && getCurrencyCodeFromSymbol(canvasReceipt.detectedCurrency || '$') !== displayCurrency && (
                   <div className="text-[11px] sm:text-xs font-mono text-[var(--muted)] font-medium tracking-tight">
-                    {convertedHeroAmount}
+                    {convertedHeroAmount} <span className="text-[10px]">(static estimate)</span>
                   </div>
                 )}
               </div>
@@ -2343,12 +2449,34 @@ export default function HomePage() {
               </div>
 
               {isAiLoading && !hasReceiptItems ? (
-                <div className="py-4 px-3 text-center border border-dashed border-[var(--border)] rounded-lg bg-[var(--surface-subtle)] text-[var(--foreground)] text-xs font-mono animate-pulse">
-                  Analyzing problem and calculating step-by-step deduction...
+                <div className="py-4 px-3 text-center border border-dashed border-[var(--border)] rounded-lg bg-[var(--surface-subtle)] text-[var(--foreground)] text-xs font-mono animate-pulse space-y-2">
+                  <div>Contacting external AI solver...</div>
+                  <button
+                    type="button"
+                    onClick={handleCancelAiRequest}
+                    className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                 </div>
               ) : !hasReceiptItems && !aiResult ? (
-                <div className="p-4 text-center border border-dashed border-[var(--border)] rounded-lg text-[var(--muted)] text-xs">
-                  Type items in Section B (e.g. ticket 450).
+                <div className="p-4 text-center border border-dashed border-[var(--border)] rounded-lg text-[var(--muted)] text-xs space-y-2">
+                  <div>Type items in Section B (e.g. Rent 12000). Use dot (.) for decimals.</div>
+                  {isNaturalLanguageQuestion && (
+                    ENABLE_PUBLIC_AI_SOLVER ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenAiConsent}
+                        className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--foreground)] text-[11px] font-mono hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        Review &amp; Send to AI
+                      </button>
+                    ) : (
+                      <div className="text-[11px] text-[var(--muted)] pt-1 border-t border-[var(--border)]">
+                        External AI solving is disabled during this beta pilot. Use standard label + number lines for local calculation.
+                      </div>
+                    )
+                  )}
                 </div>
               ) : (
                 <>
@@ -2536,6 +2664,18 @@ export default function HomePage() {
               </>
             )}
             </div>
+
+            {/* Error details shown cleanly for malformed/ambiguous lines */}
+            {canvasReceipt.variables.some((v) => v.isError && v.errorMessage) && (
+              <div className="mt-2 p-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-[11px] font-mono text-rose-700 dark:text-rose-300 space-y-1">
+                {canvasReceipt.variables
+                  .filter((v) => v.isError && v.errorMessage)
+                  .slice(0, 3)
+                  .map((v) => (
+                    <div key={`err-msg-${v.id}`}>{v.name}: {v.errorMessage}</div>
+                  ))}
+              </div>
+            )}
 
             {/* Dedicated Financing Breakdown Card (Beneath Cart Total) */}
             {canvasReceipt.financingItems && canvasReceipt.financingItems.length > 0 && (
@@ -2916,6 +3056,191 @@ export default function HomePage() {
                   </div>
                 ))
               )}
+            </div>
+            {/* Storage Controls Footer inside History Modal */}
+            <div className="pt-4 mt-4 border-t border-[var(--border)] space-y-2.5">
+              <p className="text-[11px] font-mono text-[var(--muted)]">
+                Sheets and history persist in your browser&apos;s <code className="text-[var(--foreground)]">localStorage</code> until cleared. Clearing the current sheet does not delete saved history.
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {confirmClearHistory ? (
+                  <div className="flex items-center gap-2 text-[11px] font-mono">
+                    <span className="text-[var(--foreground)]">Clear all saved history?</span>
+                    <button
+                      type="button"
+                      onClick={handleClearAllHistory}
+                      className="px-2.5 py-1 rounded bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={historyList.length === 0}
+                    onClick={() => {
+                      setConfirmResetAll(false);
+                      setConfirmClearHistory(true);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-mono rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-subtle)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Clear All History
+                  </button>
+                )}
+
+                {confirmResetAll ? (
+                  <div className="flex items-center gap-2 text-[11px] font-mono">
+                    <span className="text-[var(--foreground)]">Erase all SolveHub local data?</span>
+                    <button
+                      type="button"
+                      onClick={handleResetAllLocalData}
+                      className="px-2.5 py-1 rounded bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                    >
+                      Erase
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetAll(false)}
+                      className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearHistory(false);
+                      setConfirmResetAll(true);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-mono rounded-lg border border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    Reset Local Data
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared Link Import Confirmation Modal */}
+      {(pendingSharedImport || sharedImportError) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Shared Calculation Link"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={handleDismissSharedImport}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-2xl p-6 text-[var(--foreground)] space-y-4 font-mono"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold">
+              {pendingSharedImport ? 'Import Shared Calculation?' : 'Invalid Shared Link'}
+            </h3>
+            {pendingSharedImport ? (
+              <>
+                <p className="text-xs font-sans text-[var(--muted)] leading-relaxed">
+                  This URL contains shared calculation text ({pendingSharedImport.lineCount}{' '}
+                  {pendingSharedImport.lineCount === 1 ? 'line' : 'lines'}). Anyone with this link
+                  can read its contents. Importing creates a <strong>new tab</strong> without
+                  overwriting your existing sheets and runs locally with no external AI calls.
+                </p>
+                <pre className="max-h-48 overflow-auto p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs whitespace-pre-wrap break-words">
+                  {pendingSharedImport.content}
+                </pre>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleDismissSharedImport}
+                    className="px-3.5 py-2 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:bg-[var(--background)] cursor-pointer"
+                  >
+                    Discard Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmImportShared}
+                    className="px-3.5 py-2 text-xs rounded-lg bg-[#1c5f27] text-[#cff060] dark:bg-[#cff060] dark:text-[#1c5f27] font-semibold cursor-pointer"
+                  >
+                    Import as New Sheet
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-sans text-[var(--muted)]">{sharedImportError}</p>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleDismissSharedImport}
+                    className="px-3.5 py-2 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Explicit External AI Consent Modal (only reachable when ENABLE_PUBLIC_AI_SOLVER === true) */}
+      {ENABLE_PUBLIC_AI_SOLVER && isAiConsentOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="External AI Processing Consent"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={handleCancelAiRequest}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-2xl p-6 text-[var(--foreground)] space-y-4 font-mono"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold">Send Text to External AI Solver?</h3>
+            <p className="text-xs font-sans text-[var(--muted)] leading-relaxed">
+              Only the snippet below will be sent to <code className="font-mono">/api/solve</code>,
+              which forwards it to <strong>Groq</strong> (primary) or{' '}
+              <strong>Google Gemini</strong> (fallback). Do not send personal or confidential data.
+            </p>
+            <textarea
+              aria-label="Text snippet to send to external AI"
+              value={aiDraftQuery}
+              onChange={(e) => setAiDraftQuery(e.target.value.slice(0, MAX_AI_QUERY_LENGTH))}
+              rows={5}
+              className="w-full p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs font-mono text-[var(--foreground)] focus:outline-none"
+            />
+            <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
+              <span>{aiDraftQuery.length} / {MAX_AI_QUERY_LENGTH} chars</span>
+              <Link href="/privacy" className="underline underline-offset-2">
+                Privacy notice
+              </Link>
+            </div>
+            {aiError && <p className="text-xs text-rose-600 dark:text-rose-400">{aiError}</p>}
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={handleCancelAiRequest}
+                className="px-3.5 py-2 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitAiWithConsent}
+                className="px-3.5 py-2 text-xs rounded-lg bg-[#1c5f27] text-[#cff060] dark:bg-[#cff060] dark:text-[#1c5f27] font-semibold cursor-pointer"
+              >
+                Send Selected Text
+              </button>
             </div>
           </div>
         </div>

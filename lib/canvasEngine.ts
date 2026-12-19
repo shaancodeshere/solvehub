@@ -1,3 +1,6 @@
+import { hasAmbiguousDecimalComma, safeEvaluateMath } from './safeMath';
+import { MAX_CANVAS_LINES } from './constants';
+
 export interface EvaluatedVariable {
     id: string;
     lineNumber: number;
@@ -144,36 +147,33 @@ export function formatAmount(val: number, currency: string = ''): string {
 
 export function evaluateExpression(expr: string, scope: Record<string, number> = {}): number {
     let sanitized = expr.trim();
-    // 1. Remove number grouping commas: e.g. 50,000 -> 50000
+    // 0. Reject ambiguous decimal commas (e.g. "12,50" or "1.234,56")
+    const numericTokens = sanitized.match(/\d[\d.,]*/g) || [];
+    for (const numTok of numericTokens) {
+        if (hasAmbiguousDecimalComma(numTok)) {
+            throw new Error(`Ambiguous number format "${numTok}". Use a dot (.) for decimals (e.g., 12.50) and commas only for thousands.`);
+        }
+    }
+    // 1. Remove validated number grouping commas: e.g. 50,000 -> 50000
     sanitized = sanitized.replace(/(\d),(\d)/g, '$1$2');
     // 2. Correct spellings in expression
     sanitized = correctSpelling(sanitized);
     // 3. Replace percentages: e.g. 20% -> (20 / 100)
     sanitized = sanitized.replace(/(\d+(?:\.\d+)?)%/g, '($1 / 100)');
 
-    // Build execution scope with case-insensitive fallbacks for valid JS identifiers
-    const fullScope: Record<string, number> = {};
+    // Build safe lookup scope with case-insensitive fallbacks for valid identifiers
+    const fullScope: Record<string, number> = Object.create(null);
     for (const [k, v] of Object.entries(scope)) {
-        if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k)) {
+        if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && typeof v === 'number' && Number.isFinite(v)) {
             fullScope[k] = v;
             const lowerK = k.toLowerCase();
-            if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(lowerK) && !(lowerK in fullScope)) {
+            if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(lowerK) && !(lowerK in fullScope)) {
                 fullScope[lowerK] = v;
             }
         }
     }
 
-    const keys = Object.keys(fullScope);
-    const values = keys.map((k) => fullScope[k]);
-
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    const fn = new Function(...keys, `"use strict"; return (${sanitized});`);
-    const result = fn(...values);
-
-    if (typeof result !== 'number' || isNaN(result) || !isFinite(result)) {
-        throw new Error(`Expression evaluated to invalid number: ${result}`);
-    }
-    return result;
+    return safeEvaluateMath(sanitized, fullScope);
 }
 
 function escapeRegex(str: string): string {
@@ -829,9 +829,25 @@ export function evaluateLine(
 
     if (lineMatch && lineMatch[1].trim().length > 0) {
         const label = lineMatch[1].trim();
-        const numClean = lineMatch[2].replace(/[$€£₹¥]/g, '').replace(/,/g, '').trim();
+        const rawAmountToken = lineMatch[2].replace(/[$€£₹¥]/g, '').trim();
+        if (hasAmbiguousDecimalComma(rawAmountToken)) {
+            return {
+                id: `err-locale-${lineNumber}`,
+                lineNumber,
+                name: label,
+                expression: lineMatch[2].trim(),
+                value: null,
+                formattedValue: 'Format Error',
+                isError: true,
+                errorMessage: `Ambiguous number "${rawAmountToken}". Use dot (.) for decimals (e.g., 12.50) and commas only for thousands.`,
+                type: 'base',
+                note,
+                currency: lineCurrency || sessionCurrency,
+            };
+        }
+        const numClean = rawAmountToken.replace(/,/g, '').trim();
         const val = parseFloat(numClean);
-        if (!isNaN(val)) {
+        if (!isNaN(val) && isFinite(val)) {
             const normKey = label.toLowerCase().replace(/[^a-zA-Z0-9_]/g, '_');
             scope[normKey] = val;
             if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(label)) {
@@ -938,7 +954,7 @@ export function evaluateLine(
 }
 
 export function executeCanvasScript(rawText: string, displayCurrency: string = 'USD'): CanvasExecutionResult {
-    const lines = rawText.split('\n');
+    const lines = rawText.split('\n').slice(0, MAX_CANVAS_LINES);
 
     // 1. Currency Synchronization:
     // If the user typed an explicit currency symbol in the script (e.g. ₹ or $), respect it.

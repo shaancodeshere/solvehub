@@ -344,6 +344,16 @@ export default function AppSidebar() {
               >
                 <ShortcutsKeypadIcon className="w-4 h-4 text-[var(--foreground)] shrink-0" />
               </button>
+              <Link
+                href="/privacy"
+                className="h-9 w-9 rounded-xl flex items-center justify-center bg-[var(--surface)] hover:bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--foreground)] shadow-sm transition-all active:scale-95"
+                title="Privacy & Data Handling"
+                aria-label="Privacy & Data Handling"
+              >
+                <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z" />
+                </svg>
+              </Link>
               <ThemeToggle className="h-9 w-9 rounded-xl flex items-center justify-center bg-[var(--surface)] hover:bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--foreground)] shadow-sm transition-all active:scale-95 cursor-pointer" />
             </div>
           ) : (
@@ -366,17 +376,28 @@ export default function AppSidebar() {
               <div className="h-4 flex items-center justify-between text-[11px] font-mono text-[var(--muted)]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-2 h-2 rounded-full bg-[#1c5f27] dark:bg-[#cff060] shrink-0"></span>
-                  <span className="truncate leading-none">Canonical Ledger Active</span>
+                  <span className="truncate leading-none">Local Ledger</span>
                 </div>
-                <a
-                  href={FEEDBACK_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-mono opacity-70 hover:opacity-100 transition-opacity underline underline-offset-2 shrink-0 ml-1.5"
-                  title="Send Feedback"
-                >
-                  Feedback
-                </a>
+                <div className="flex items-center gap-2 shrink-0 ml-1.5">
+                  <Link
+                    href="/privacy"
+                    className="text-[11px] font-mono opacity-80 hover:opacity-100 transition-opacity underline underline-offset-2"
+                    title="Privacy & Data Handling"
+                  >
+                    Privacy
+                  </Link>
+                  {FEEDBACK_URL && (
+                    <a
+                      href={FEEDBACK_URL}
+                      target={FEEDBACK_URL.startsWith('https://') ? '_blank' : undefined}
+                      rel={FEEDBACK_URL.startsWith('https://') ? 'noopener noreferrer' : undefined}
+                      className="text-[11px] font-mono opacity-80 hover:opacity-100 transition-opacity underline underline-offset-2"
+                      title="Send Feedback"
+                    >
+                      Feedback
+                    </a>
+                  )}
+                </div>
               </div>
             </>
           )}
@@ -541,17 +562,29 @@ export default function AppSidebar() {
               <div className="h-4 flex items-center justify-between text-[11px] font-mono text-[var(--muted)]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-2 h-2 rounded-full bg-[#1c5f27] dark:bg-[#cff060] shrink-0"></span>
-                  <span className="leading-none">Canonical Ledger Active</span>
+                  <span className="leading-none">Local Ledger</span>
                 </div>
-                <a
-                  href={FEEDBACK_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-mono opacity-70 hover:opacity-100 transition-opacity underline underline-offset-2 shrink-0"
-                  title="Send Feedback"
-                >
-                  Feedback
-                </a>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Link
+                    href="/privacy"
+                    onClick={() => setIsMobileDrawerOpen(false)}
+                    className="text-[11px] font-mono opacity-80 hover:opacity-100 transition-opacity underline underline-offset-2"
+                    title="Privacy & Data Handling"
+                  >
+                    Privacy
+                  </Link>
+                  {FEEDBACK_URL && (
+                    <a
+                      href={FEEDBACK_URL}
+                      target={FEEDBACK_URL.startsWith('https://') ? '_blank' : undefined}
+                      rel={FEEDBACK_URL.startsWith('https://') ? 'noopener noreferrer' : undefined}
+                      className="text-[11px] font-mono opacity-80 hover:opacity-100 transition-opacity underline underline-offset-2"
+                      title="Send Feedback"
+                    >
+                      Feedback
+                    </a>
+                  )}
+                </div>
               </div>
             </div>
           </div>

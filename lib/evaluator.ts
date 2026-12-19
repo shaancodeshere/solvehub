@@ -1,4 +1,5 @@
 import { CalculatedVariable, CalculationReceipt } from '@/types/workspace';
+import { safeEvaluateMath } from './safeMath';
 
 function normalizeKey(key: string): string {
     return key.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
@@ -35,12 +36,8 @@ function evaluateExpression(exprRaw: string, context: Record<string, number>): n
         throw new Error('Invalid characters in expression');
     }
 
-    let jsExpr = sanitized.replace(/\^/g, '**');
-    const evaluated = Function(`"use strict"; return (${jsExpr})`)();
-    if (typeof evaluated !== 'number' || isNaN(evaluated)) {
-        throw new Error('Evaluation did not result in a valid number');
-    }
-    return evaluated;
+    const jsExpr = sanitized.replace(/\^/g, '**');
+    return safeEvaluateMath(jsExpr);
 }
 
 function isLikelyQuery(exprRaw: string, context: Record<string, number>): boolean {

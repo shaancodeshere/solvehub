@@ -5,6 +5,7 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import AppShell from "@/components/layout/AppShell";
 import BootLoader from "@/components/BootLoader";
 import { Analytics } from "@vercel/analytics/next";
+import { APP_ORIGIN } from "@/lib/constants";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -19,18 +20,19 @@ const geistMono = Geist_Mono({
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
 };
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://solvehub.app"),
+  metadataBase: new URL(APP_ORIGIN),
   title: "SolveHub — Computational Canvas & Universal Calculators",
-  description: "Natural language computational canvas with 487 domain calculators and live structured ledger.",
+  description: "Client-side computational notepad and calculator library with live structured ledger.",
+  alternates: {
+    canonical: APP_ORIGIN,
+  },
   openGraph: {
     title: "SolveHub — Computational Canvas & Universal Calculators",
-    description: "Natural language computational canvas with 487 domain calculators and live structured ledger.",
-    url: "https://solvehub.app",
+    description: "Client-side computational notepad and calculator library with live structured ledger.",
+    url: APP_ORIGIN,
     siteName: "SolveHub",
     locale: "en_US",
     type: "website",
@@ -38,7 +40,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "SolveHub — Computational Canvas & Universal Calculators",
-    description: "Natural language computational canvas with 487 domain calculators and live structured ledger.",
+    description: "Client-side computational notepad and calculator library with live structured ledger.",
   },
 };
 

@@ -1,4 +1,5 @@
 import { ImageResponse } from 'next/og';
+import { APP_DISPLAY_HOST } from '@/lib/constants';
 
 export const alt = 'SolveHub — Computational Notepad & Instant Receipt Engine';
 export const size = { width: 1200, height: 630 };
@@ -111,7 +112,7 @@ export default async function Image() {
                   lineHeight: 1,
                 }}
               >
-                solvhub
+                SolveHub
               </span>
               <div
                 style={{
@@ -174,7 +175,7 @@ export default async function Image() {
                 letterSpacing: '0.04em',
               }}
             >
-              solvehub.app
+              {APP_DISPLAY_HOST}
             </span>
           </div>
         </div>

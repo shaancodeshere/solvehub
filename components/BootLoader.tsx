@@ -37,34 +37,18 @@ export default function BootLoader() {
       // sessionStorage restricted / unavailable
     }
 
-    // 2. Check for prefers-reduced-motion
+    // 2. Respect prefers-reduced-motion: skip overlay immediately without blocking interaction
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     if (prefersReducedMotion) {
-      setVisibleLineCount(6);
-      setActiveLineIndex(-1);
-      setCenterOpacity(1);
-      setCenterText('( DONE )');
-      setTypedCharCount(TYPEWRITER_TEXT.length);
-
-      const exitTimer = setTimeout(() => {
-        setIsExiting(true);
-      }, 300);
-
-      const unmountTimer = setTimeout(() => {
-        try {
-          sessionStorage.setItem('solvehub_booted', 'true');
-          document.documentElement.classList.add('solvehub-booted');
-        } catch {}
-        setIsMounted(false);
-      }, 700);
-
-      return () => {
-        clearTimeout(exitTimer);
-        clearTimeout(unmountTimer);
-      };
+      try {
+        sessionStorage.setItem('solvehub_booted', 'true');
+        document.documentElement.classList.add('solvehub-booted');
+      } catch {}
+      setIsMounted(false);
+      return;
     }
 
     // 3. Staggered 3-panel animation loop (~2.4s total)
@@ -135,9 +119,9 @@ export default function BootLoader() {
 
     animFrameRef.current = requestAnimationFrame(animate);
 
-    // Allow user to skip immediately with Escape, Enter, or Space
+    // Allow user to skip immediately with Escape without hijacking ordinary typing (Space/Enter)
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'Escape') {
         if (!isExitingRef.current) {
           isExitingRef.current = true;
           setIsExiting(true);
@@ -152,12 +136,22 @@ export default function BootLoader() {
       }
     };
 
+    // Hard safety timeout so the overlay can never remain stuck if rAF pauses
+    const hardTimeout = setTimeout(() => {
+      try {
+        sessionStorage.setItem('solvehub_booted', 'true');
+        document.documentElement.classList.add('solvehub-booted');
+      } catch {}
+      setIsMounted(false);
+    }, 3200);
+
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
       if (animFrameRef.current) {
         cancelAnimationFrame(animFrameRef.current);
       }
+      clearTimeout(hardTimeout);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
